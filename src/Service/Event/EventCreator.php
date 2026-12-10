@@ -33,7 +33,7 @@ final class EventCreator
 
                 if ([] !== $images) {
                     foreach ($this->images->store($event, $images) as $image) {
-                        $storedKeys[] = $image->getStorageKey();
+                        array_push($storedKeys, ...$image->getAllStorageKeys());
                         $event->addImage($image); // persistée par cascade
                     }
                     $this->em->flush();

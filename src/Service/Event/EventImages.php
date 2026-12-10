@@ -4,18 +4,22 @@ namespace App\Service\Event;
 
 use App\Entity\Event;
 use App\Entity\EventImage;
+use App\Enum\ImageVariant;
 use App\Exception\EventException;
+use App\Service\Image\ImageResizer;
 use App\Service\Storage\FileStorage;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 
 /**
- * Images d'un événement : validation des fichiers reçus et envoi vers le
- * bucket S3 sous `events/{id}/`.
+ * Images d'un événement : validation des fichiers reçus, génération des
+ * versions optimisées ({@see ImageVariant}) et envoi vers le bucket S3 sous
+ * `events/{id}/` — l'original et, à côté, ses trois versions WebP.
  *
  * Règles : 0 à {@see Event::MAX_IMAGES} images, JPEG / PNG / WebP, au plus
- * {@see self::MAX_SIZE} octets chacune. Le type est détecté sur le contenu,
- * pas sur l'extension ni sur le type annoncé par le client.
+ * {@see self::MAX_SIZE} octets et {@see ImageResizer::MAX_PIXELS} pixels
+ * chacune. Le type est détecté sur le contenu, pas sur l'extension ni sur le
+ * type annoncé par le client.
  */
 final class EventImages
 {
@@ -30,6 +34,7 @@ final class EventImages
 
     public function __construct(
         private readonly FileStorage $storage,
+        private readonly ImageResizer $resizer,
         private readonly LoggerInterface $logger,
     ) {}
 
@@ -74,22 +79,35 @@ final class EventImages
             if (!isset(self::ACCEPTED_TYPES[$type])) {
                 throw EventException::imageTypeInvalide($name, $type, array_values(self::ACCEPTED_TYPES));
             }
+
+            // Lu dans l'en-tête, sans décoder : refuse avant d'allouer la mémoire.
+            $dimensions = ImageResizer::dimensions($file->getPathname());
+            if (null === $dimensions) {
+                throw EventException::imageIllisible($name);
+            }
+            if ($dimensions[0] * $dimensions[1] > ImageResizer::MAX_PIXELS) {
+                throw EventException::imageDimensionsTropGrandes($name, $dimensions[0], $dimensions[1], ImageResizer::MAX_PIXELS);
+            }
         }
 
         return $files;
     }
 
     /**
-     * Envoie les images (déjà validées) dans le bucket et retourne les
-     * {@see EventImage} correspondantes, dans l'ordre reçu, **non rattachées**
-     * à l'événement (à faire via Event::addImage()).
-     * En cas d'échec, les images déjà envoyées sont supprimées : tout ou rien.
+     * Génère les versions de chaque image (déjà validée), envoie l'original et
+     * les versions dans le bucket, et retourne les {@see EventImage}
+     * correspondantes, dans l'ordre reçu, **non rattachées** à l'événement (à
+     * faire via Event::addImage()).
+     *
+     * Tout ou rien : en cas d'échec, tout ce qui a déjà été envoyé est supprimé.
+     * Les versions sont calculées **avant** l'envoi : une image que GD ne sait
+     * pas décoder est refusée (400) sans rien écrire pour elle.
      *
      * @param list<UploadedFile> $files
      *
      * @return list<EventImage>
      *
-     * @throws EventException stockage injoignable (503)
+     * @throws EventException image illisible (400), stockage injoignable (503)
      */
     public function store(Event $event, array $files): array
     {
@@ -102,9 +120,23 @@ final class EventImages
                 $mimeType = FileStorage::detectMimeType($file->getPathname());
                 $size = (int) $file->getSize();
 
+                try {
+                    $generated = $this->resizer->variants($file->getPathname());
+                } catch (\Throwable $e) {
+                    $this->logger->warning('Image d’événement impossible à redimensionner.', ['file' => $file->getClientOriginalName(), 'exception' => $e]);
+
+                    throw EventException::imageIllisible($file->getClientOriginalName());
+                }
+
                 $keys[] = $key = $this->storage->upload($file, sprintf('events/%d', $event->getId()));
-                $images[] = new EventImage($key, $file->getClientOriginalName(), $mimeType, $size);
+                $images[] = $image = new EventImage($key, $file->getClientOriginalName(), $mimeType, $size);
+
+                $image->setVariants($this->writeVariants($key, $generated, $keys));
             }
+        } catch (EventException $e) {
+            $this->delete($keys);
+
+            throw $e;
         } catch (\Throwable $e) {
             $this->logger->error('Échec de l’envoi d’une image d’événement vers le stockage S3.', [
                 'event' => $event->getId(),
@@ -116,6 +148,48 @@ final class EventImages
         }
 
         return $images;
+    }
+
+    /**
+     * (Re)génère les versions d'une image déjà stockée, à partir de son
+     * original lu dans le bucket. Utilisé par `app:event-images:variants` pour
+     * les images envoyées avant l'existence des versions.
+     *
+     * @throws \Throwable original absent, illisible, ou stockage injoignable
+     */
+    public function regenerateVariants(EventImage $image): void
+    {
+        $tmp = tempnam(sys_get_temp_dir(), 'event-image-');
+        try {
+            file_put_contents($tmp, $this->storage->read($image->getStorageKey()));
+            $generated = $this->resizer->variants($tmp);
+        } finally {
+            @unlink($tmp);
+        }
+
+        $written = [];
+        $image->setVariants($this->writeVariants($image->getStorageKey(), $generated, $written));
+    }
+
+    /**
+     * @param array<string, array{contents: string, width: int, height: int}> $generated
+     * @param list<string>                                                     $keys      complétée au fur et à mesure (nettoyage en cas d'échec)
+     *
+     * @return array<string, array{key: string, width: int, height: int}>
+     */
+    private function writeVariants(string $originalKey, array $generated, array &$keys): array
+    {
+        $variants = [];
+        foreach (ImageVariant::cases() as $variant) {
+            $data = $generated[$variant->value];
+            $key = $variant->keyFor($originalKey);
+
+            $this->storage->write($key, $data['contents'], 'image/webp');
+            $keys[] = $key;
+            $variants[$variant->value] = ['key' => $key, 'width' => $data['width'], 'height' => $data['height']];
+        }
+
+        return $variants;
     }
 
     /**

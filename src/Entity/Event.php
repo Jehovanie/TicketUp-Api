@@ -129,6 +129,17 @@ use Symfony\Component\Serializer\Annotation\Groups;
             uriTemplate: '/events/{id}',
             controller: \App\Controller\Api\Event\GetEventByIdController::class,
             read: false,
+            openapi: new OpenApiOperation(
+                parameters: [
+                    new \ApiPlatform\OpenApi\Model\Parameter(
+                        name: 'imageVariant',
+                        in: 'query',
+                        description: 'Version des images renvoyée : `thumbnail` (150 × 150), `medium` (≤ 800 × 800, défaut) ou `large` (≤ 1600 × 1800).',
+                        required: false,
+                        schema: ['type' => 'string', 'enum' => ['thumbnail', 'medium', 'large'], 'default' => 'medium'],
+                    ),
+                ],
+            ),
             // Sans cette contrainte, `/events/{id}` attrape tout ce qui suit
             // `/events/` : les routes littérales (`/events/me`, `/events/search`)
             // ne s'en sortaient que par leur ordre de déclaration.
@@ -175,8 +186,10 @@ use Symfony\Component\Serializer\Annotation\Groups;
                     . "Tout ou rien : une image refusée (`400`) ou un stockage indisponible (`503`) "
                     . "n'enregistre aucun événement.\n\n"
                     . "Réponse `201` : enveloppe `{ message, status, data }` ; `data.images` liste "
-                    . "`{ id, position, key, path, originalName, mimeType, size }`, où `path` est un chemin "
-                    . "sans hôte (`/<bucket>/events/…`) à concaténer à l'adresse de MinIO côté client.",
+                    . "`{ id, position, variant, path, width, height, originalName }` en version `medium` "
+                    . "(≤ 800 × 800, WebP ; les listes renvoient la version `thumbnail` 150 × 150). "
+                    . "`path` est un chemin sans hôte (`/<bucket>/events/…`) à concaténer à l'adresse "
+                    . "de MinIO côté client. L'original envoyé n'est jamais renvoyé.",
                 requestBody: new \ApiPlatform\OpenApi\Model\RequestBody(
                     content: new \ArrayObject([
                         'multipart/form-data' => [

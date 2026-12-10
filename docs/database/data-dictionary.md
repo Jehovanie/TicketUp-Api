@@ -53,11 +53,12 @@ Remarques valables pour **toutes** les tables :
 |---|---|---|---|---|---|---|
 | `id` | `INT` (SERIAL) | non | séquence | — | PK | Identifiant (exposé en `images[].id`) |
 | `event_id` | `INT` | non | — | — | FK → `event.id` **ON DELETE CASCADE** ; UK (avec `position`) | Événement illustré |
-| `storage_key` | `VARCHAR` | non | — | 255 | UK `uniq_event_image_key` | **Clé** de l'objet dans le bucket (`events/{event_id}/<uuid v7>-<nom>.<ext>`), jamais une URL : l'API en dérive `path` (`/<bucket>/<clé>`, sans hôte), que le client concatène à son adresse de MinIO |
+| `storage_key` | `VARCHAR` | non | — | 255 | UK `uniq_event_image_key` | **Clé de l'original** dans le bucket (`events/{event_id}/<uuid v7>-<nom>.<ext>`), privé et jamais renvoyé par l'API. Jamais une URL : l'API expose le `path` (`/<bucket>/<clé>`, sans hôte) d'une **version** (voir `variants`), que le client concatène à son adresse de MinIO |
 | `position` | `SMALLINT` | non | — | — | `CHECK chk_event_image_position` : `0..2` ; UK (avec `event_id`) | Ordre d'affichage, `0` = image principale. Positions contiguës (renumérotées au retrait par `Event::removeImage()`) |
 | `original_name` | `VARCHAR` | non | — | 255 | — | Nom du fichier envoyé (affichage uniquement) |
 | `mime_type` | `VARCHAR` | non | — | 50 | — | Type détecté sur le **contenu** : `image/jpeg`, `image/png`, `image/webp` |
 | `size` | `INT` | non | — | — | — | Taille en octets (5 Mo max, contrôle applicatif) ; `0` pour les lignes reprises de l'ancienne colonne JSON |
+| `variants` | `JSON` | oui | `NULL` | — | — | Versions WebP optimisées (`App\Enum\ImageVariant`) : `{"thumbnail": {"key", "width", "height"}, "medium": …, "large": …}`, clés `events/{event_id}/<uuid v7>-<nom>/<version>.webp`. `NULL` tant que non générées (images antérieures : `app:event-images:variants`) — l'image n'est alors pas exposée par l'API |
 | `created_at` | `TIMESTAMP(0)` | non | — | — | — | Date d'ajout (constructeur) |
 
 - **Clés étrangères** : `FK_8426B57371F7E88B` (`event_id` → `event.id`) `ON DELETE CASCADE` : les lignes disparaissent avec l'événement. ⚠️ Les **objets du bucket**, eux, restent : à supprimer par le code qui supprime l'événement (aucun endpoint de suppression d'événement aujourd'hui).

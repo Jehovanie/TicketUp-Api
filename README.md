@@ -136,8 +136,10 @@ Dans le code, injecter `App\Service\Storage\FileStorage` : `upload()` retourne l
 l'objet, à stocker en base ; `publicPath()` donne le chemin public **sans hôte**
 (`/<bucket>/<clé>`) renvoyé aux clients. En environnement `test`, le stockage est en mémoire.
 
-Le bucket est privé, **sauf le préfixe `events/`**, lisible sans authentification (`GetObject`
-seul, pas de listage — policy posée par `../outils/docker-compose.yml`). L'API ne connaît donc
+Le bucket est privé, **sauf les versions optimisées des images d'événement**
+(`events/…/thumbnail.webp`, `medium.webp`, `large.webp`), lisibles sans authentification
+(`GetObject` seul, pas de listage — policy posée par `../outils/docker-compose.yml`). Les
+originaux envoyés restent privés. L'API ne connaît donc
 pas l'adresse publique de MinIO : chaque client concatène sa propre adresse (variable
 d'environnement) au `path` reçu — `http://localhost:9000` pour l'admin, l'IP du réseau local
 pour l'app mobile.
@@ -162,26 +164,54 @@ files.slice(0, 3).forEach((f) => form.append('images[]', f));
 http.post('/api/events', form); // ne PAS fixer Content-Type : le navigateur ajoute le boundary
 ```
 
+À l'envoi, chaque image est **redimensionnée en trois versions WebP** (`App\Enum\ImageVariant`,
+ext-gd), stockées à côté de l'original :
+
+| Version | Cadre | Mode | Exposée dans |
+|---|---|---|---|
+| `thumbnail` | 150 × 150 | recadrée au centre | toutes les **listes** |
+| `medium` | 800 × 800 | tient dans le cadre | le **détail** |
+| `large` | 1600 × 1800 | tient dans le cadre | sur demande (`?imageVariant=large`) |
+
+Jamais agrandies ; orientation EXIF appliquée, métadonnées (GPS…) retirées ; transparence
+conservée. L'**original** est gardé, privé, et n'est **jamais renvoyé** par l'API. Images
+refusées en plus : illisibles (`400`) ou au-delà de 40 Mpx (`400`, lu dans l'en-tête avant
+décodage). Ordre de grandeur : photo 24 Mpx de 2,5 Mo → `thumbnail` ≈ 7 Ko, `medium` ≈ 60 Ko,
+en ≈ 0,3 s.
+
 Réponse `201` dans l'enveloppe habituelle. Chaque événement expose `images` (table
 `event_image`), triées par position (`0` = image principale) :
 
-- **détail** (`GET /api/events/{id}`, réponses de `POST` / `PATCH`) : **toutes** les images ;
+- **détail** (`GET /api/events/{id}`, réponses de `POST` / `PATCH`) : **toutes** les images,
+  version `medium` ;
 - **listes** (`/api/events`, `/api/events/me`, `/api/events/search`, `/api/events/category/{id}`,
-  `/api/organizers/{id}/events`) : **au plus une**, l'image principale — même clé `images`,
-  tableau de 0 ou 1 élément, pour garder un seul type côté front.
+  `/api/organizers/{id}/events`) : **au plus une**, l'image principale, version `thumbnail` —
+  même clé `images`, tableau de 0 ou 1 élément, pour garder un seul type côté front.
 
+Le détail accepte `?imageVariant=thumbnail|medium|large` pour choisir une autre version
+(ex. `GET /api/events/42?imageVariant=large` ; valeur inconnue → `400`). L'app mobile s'en
+sert pour l'écran de détail (`large`) et l'affiche « à la une » de l'accueil (`medium`).
 
 ```json
 "images": [
-  { "id": 7, "position": 0, "key": "events/42/0193…-affiche.jpg",
-    "path": "/ticket-up-bucket/events/42/0193…-affiche.jpg",
-    "originalName": "affiche.jpg", "mimeType": "image/jpeg", "size": 48213 }
+  { "id": 7, "position": 0, "variant": "thumbnail",
+    "path": "/ticket-up-bucket/events/42/0193…-affiche/thumbnail.webp",
+    "width": 150, "height": 150, "originalName": "affiche.jpg" }
 ]
 ```
 
 `path` n'a pas d'hôte : le client affiche `<adresse de MinIO>` + `path`, ex.
-`http://localhost:9000/ticket-up-bucket/events/42/…-affiche.jpg`. Pas de signature ni
-d'expiration : l'URL peut être mise en cache. Règles complètes :
+`http://localhost:9000/ticket-up-bucket/events/42/…-affiche/thumbnail.webp`. Pas de signature
+ni d'expiration : l'URL peut être mise en cache. `width` / `height` sont les dimensions réelles
+de la version (utiles pour réserver la place avant chargement).
+
+Images envoyées **avant** l'introduction des versions : elles ne sont pas exposées tant que
+leurs versions n'existent pas. Les générer (idempotent ; `--all` pour tout régénérer après un
+changement de tailles) :
+
+```bash
+php bin/console app:event-images:variants
+``` Règles complètes :
 [BR-EVT-09](docs/database/business-rules.md#br-evt-09).
 
 > ⚠️ **Limites PHP** : par défaut `upload_max_filesize = 2M` et `post_max_size = 8M`, soit moins

@@ -78,9 +78,9 @@ final class CreateEventImagesApiTest extends ApiTestCase
         );
     }
 
-    private function png(string $name = 'affiche.png', int $padTo = 0): UploadedFile
+    private function png(string $name = 'affiche.png', int $padTo = 0, int $width = 2, int $height = 2): UploadedFile
     {
-        $image = imagecreatetruecolor(2, 2);
+        $image = imagecreatetruecolor($width, $height);
         ob_start();
         imagepng($image);
         $bytes = (string) ob_get_clean();
@@ -135,24 +135,45 @@ final class CreateEventImagesApiTest extends ApiTestCase
         $id = $body['data']['id'];
         $images = $body['data']['images'];
 
+        $originals = $this->db()->fetchFirstColumn('SELECT storage_key FROM event_image WHERE event_id = ? ORDER BY position', [$id]);
+
         self::assertCount(3, $images);
         foreach (['a', 'b', 'c'] as $i => $name) {
             self::assertSame($i, $images[$i]['position']);
             self::assertSame("$name.png", $images[$i]['originalName']);
-            self::assertSame('image/png', $images[$i]['mimeType']);
-            self::assertGreaterThan(0, $images[$i]['size']);
-            self::assertMatchesRegularExpression("#^events/$id/[0-9a-f-]{36}-$name\\.png$#", $images[$i]['key'], 'ordre d’envoi conservé');
-            // Chemin sans hôte : le client le concatène à son adresse de MinIO.
-            self::assertSame('/' . $_ENV['S3_BUCKET'] . '/' . $images[$i]['key'], $images[$i]['path']);
-            self::assertArrayNotHasKey('url', $images[$i]);
-            self::assertTrue($this->storage()->exists($images[$i]['key']));
-        }
+            self::assertMatchesRegularExpression("#^events/$id/[0-9a-f-]{36}-$name\\.png$#", $originals[$i], 'ordre d’envoi conservé');
 
-        // Une ligne par image dans event_image, reliée à l'événement.
-        self::assertSame(
-            array_column($images, 'key'),
-            $this->db()->fetchFirstColumn('SELECT storage_key FROM event_image WHERE event_id = ? ORDER BY position', [$id])
-        );
+            // La réponse de création porte la version « medium », chemin sans hôte.
+            self::assertSame('medium', $images[$i]['variant']);
+            $mediumKey = substr($originals[$i], 0, -4) . '/medium.webp';
+            self::assertSame('/' . $_ENV['S3_BUCKET'] . '/' . $mediumKey, $images[$i]['path']);
+            self::assertSame([2, 2], [$images[$i]['width'], $images[$i]['height']], 'jamais agrandie');
+
+            // L'original n'est jamais exposé…
+            foreach (['key', 'url', 'mimeType', 'size'] as $hidden) {
+                self::assertArrayNotHasKey($hidden, $images[$i]);
+            }
+            // … mais il est conservé, à côté de ses trois versions WebP.
+            self::assertTrue($this->storage()->exists($originals[$i]));
+            foreach (['thumbnail', 'medium', 'large'] as $variant) {
+                $key = substr($originals[$i], 0, -4) . "/$variant.webp";
+                self::assertTrue($this->storage()->exists($key), $key);
+                self::assertSame('image/webp', (new \finfo(FILEINFO_MIME_TYPE))->buffer($this->storage()->read($key)));
+            }
+        }
+    }
+
+    public function testVariantsAreResizedToTheirFrame(): void
+    {
+        // 2000 × 1000 : la miniature est recadrée en carré, les autres tiennent dans leur cadre.
+        $body = $this->assertEnvelope($this->create([$this->png('large.png', 0, 2000, 1000)], $this->member), 201);
+        $variants = $this->db()->fetchOne('SELECT variants FROM event_image WHERE event_id = ?', [$body['data']['id']]);
+        $variants = json_decode($variants, true);
+
+        self::assertSame([150, 150], [$variants['thumbnail']['width'], $variants['thumbnail']['height']]);
+        self::assertSame([800, 400], [$variants['medium']['width'], $variants['medium']['height']]);
+        self::assertSame([1600, 800], [$variants['large']['width'], $variants['large']['height']]);
+        self::assertSame([800, 400], [$body['data']['images'][0]['width'], $body['data']['images'][0]['height']]);
     }
 
     public function testEventDetailsReturnAllImages(): void
@@ -161,8 +182,12 @@ final class CreateEventImagesApiTest extends ApiTestCase
 
         $details = $this->assertEnvelope($this->request('GET', '/api/events/' . $created['data']['id']), 200);
 
-        self::assertSame(array_column($created['data']['images'], 'key'), array_column($details['data']['images'], 'key'));
+        self::assertSame(array_column($created['data']['images'], 'id'), array_column($details['data']['images'], 'id'));
         self::assertSame([0, 1, 2], array_column($details['data']['images'], 'position'));
+        self::assertSame(['medium', 'medium', 'medium'], array_column($details['data']['images'], 'variant'));
+        foreach ($details['data']['images'] as $image) {
+            self::assertStringEndsWith('/medium.webp', $image['path']);
+        }
     }
 
     // ----------------------------------------------------------------- Refus
@@ -183,6 +208,31 @@ final class CreateEventImagesApiTest extends ApiTestCase
         $body = $this->assertEnvelope($this->create([$this->png(), $fake], $this->member), 400);
 
         self::assertStringContainsString('virus.png', $body['message']);
+        self::assertSame(0, $this->eventCount());
+    }
+
+    public function testTruncatedImageIsRefused(): void
+    {
+        // En-tête PNG valide (type et dimensions lisibles), données coupées : GD ne peut pas la décoder.
+        $bytes = (string) file_get_contents($this->png('a.png', 0, 50, 50)->getPathname());
+        $broken = $this->file('coupee.png', substr($bytes, 0, 40), 'image/png');
+
+        $body = $this->assertEnvelope($this->create([$broken], $this->member), 400);
+
+        self::assertStringContainsString('coupee.png', $body['message']);
+        self::assertSame(0, $this->eventCount());
+        self::assertSame([], $this->storage()->listKeys('events'));
+    }
+
+    public function testImageWithTooManyPixelsIsRefusedBeforeDecoding(): void
+    {
+        // PNG de 1 × 1 dont l'en-tête annonce 10 000 × 5 000 (50 Mpx) : refusé sur l'en-tête seul.
+        $bytes = (string) file_get_contents($this->png('a.png', 0, 1, 1)->getPathname());
+        $bytes = substr_replace($bytes, pack('NN', 10000, 5000), 16, 8);
+
+        $body = $this->assertEnvelope($this->create([$this->file('geante.png', $bytes, 'image/png')], $this->member), 400);
+
+        self::assertStringContainsString('10000 × 5000', $body['message']);
         self::assertSame(0, $this->eventCount());
     }
 
@@ -228,10 +278,21 @@ final class CreateEventImagesApiTest extends ApiTestCase
         $event = $this->data->event($this->organizer);
         $event->setCategory($this->category);
         foreach (['a', 'b', 'c'] as $name) {
-            $event->addImage(new EventImage("events/x/$name.png", "$name.png", 'image/png', 10));
+            $image = new EventImage("events/x/$name.png", "$name.png", 'image/png', 10);
+            $image->setVariants(self::variantsOf("events/x/$name"));
+            $event->addImage($image);
         }
 
         return $this->data->save($event);
+    }
+
+    private static function variantsOf(string $base): array
+    {
+        return [
+            'thumbnail' => ['key' => "$base/thumbnail.webp", 'width' => 150, 'height' => 150],
+            'medium' => ['key' => "$base/medium.webp", 'width' => 800, 'height' => 600],
+            'large' => ['key' => "$base/large.webp", 'width' => 1600, 'height' => 1200],
+        ];
     }
 
     /** @param list<array> $items */
@@ -241,7 +302,9 @@ final class CreateEventImagesApiTest extends ApiTestCase
         foreach ($items as $item) {
             self::assertCount(1, $item['images'], "$where : au plus une image");
             self::assertSame(0, $item['images'][0]['position'], "$where : l'image principale");
-            self::assertSame('events/x/a.png', $item['images'][0]['key'], $where);
+            self::assertSame('thumbnail', $item['images'][0]['variant'], "$where : la miniature");
+            self::assertSame('/' . $_ENV['S3_BUCKET'] . '/events/x/a/thumbnail.webp', $item['images'][0]['path'], $where);
+            self::assertSame([150, 150], [$item['images'][0]['width'], $item['images'][0]['height']], $where);
         }
     }
 
@@ -260,6 +323,36 @@ final class CreateEventImagesApiTest extends ApiTestCase
 
         $byCategory = $this->json($this->request('GET', '/api/events/category/' . $this->category->getId()));
         self::assertOnlyMainImage($byCategory, '/api/events/category/{id}');
+    }
+
+    public function testDetailsCanAskForAnotherVariant(): void
+    {
+        $event = $this->publishedEventWithThreeImages();
+        $url = '/api/events/' . $event->getId();
+
+        foreach (['large' => [1600, 1200], 'thumbnail' => [150, 150], 'medium' => [800, 600]] as $variant => $size) {
+            $images = $this->assertEnvelope($this->request('GET', "$url?imageVariant=$variant"), 200)['data']['images'];
+
+            self::assertCount(3, $images, "$variant : toujours toutes les images");
+            self::assertSame([$variant], array_unique(array_column($images, 'variant')));
+            self::assertStringEndsWith("/a/$variant.webp", $images[0]['path']);
+            self::assertSame($size, [$images[0]['width'], $images[0]['height']]);
+        }
+
+        $body = $this->assertEnvelope($this->request('GET', "$url?imageVariant=original"), 400);
+        self::assertStringContainsString('imageVariant', $body['message']);
+    }
+
+    public function testImageWithoutVariantsIsNotExposed(): void
+    {
+        // Image envoyée avant les versions (app:event-images:variants pas encore passé).
+        $event = $this->data->event($this->organizer);
+        $event->addImage(new EventImage('events/x/ancienne.jpg', 'ancienne.jpg', 'image/jpeg', 10));
+        $this->data->save($event);
+
+        $details = $this->assertEnvelope($this->request('GET', '/api/events/' . $event->getId()), 200);
+
+        self::assertSame([], $details['data']['images'], 'jamais l’original à la place');
     }
 
     public function testListsReturnNoImageForAnEventWithoutImages(): void

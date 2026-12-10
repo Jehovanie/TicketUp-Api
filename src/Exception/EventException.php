@@ -169,6 +169,22 @@ final class EventException extends BusinessException
         );
     }
 
+    public static function imageIllisible(string $nom): self
+    {
+        return new self(sprintf('L’image « %s » est illisible ou corrompue.', $nom), 400);
+    }
+
+    public static function imageDimensionsTropGrandes(string $nom, int $largeur, int $hauteur, int $maximumPixels): self
+    {
+        return new self(
+            sprintf(
+                'L’image « %s » mesure %d × %d pixels : au plus %d mégapixels sont acceptés.',
+                $nom, $largeur, $hauteur, intdiv($maximumPixels, 1_000_000)
+            ),
+            400
+        );
+    }
+
     public static function stockageIndisponible(): self
     {
         return new self('Le stockage des images est momentanément indisponible : réessayez plus tard. Rien n’a été créé.', 503);
