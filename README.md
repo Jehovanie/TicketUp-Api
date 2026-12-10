@@ -211,7 +211,15 @@ changement de tailles) :
 
 ```bash
 php bin/console app:event-images:variants
-``` Règles complètes :
+```
+
+**Fixtures** (`doctrine:fixtures:load`) : 52 des 60 événements reçoivent 1 à 3 images (8 restent
+sans image, cas à afficher), dessinées localement (`App\DataFixtures\Support\PosterImageFactory`,
+couleur de la catégorie, formats paysage / portrait / carré) puis envoyées par le vrai chemin
+d'upload : original + 3 versions dans MinIO (≈ 15 s). MinIO doit donc tourner ; sinon les
+événements sont créés sans image (avertissement dans les logs). Chaque chargement supprime du
+bucket les images `events/` qu'aucune ligne `event_image` ne référence plus — ⚠️ ne pas partager
+un même bucket entre plusieurs bases. Règles complètes :
 [BR-EVT-09](docs/database/business-rules.md#br-evt-09).
 
 > ⚠️ **Limites PHP** : par défaut `upload_max_filesize = 2M` et `post_max_size = 8M`, soit moins
