@@ -35,6 +35,14 @@ final class FileStorageTest extends TestCase
         unlink($tmp);
     }
 
+    public function testPublicPathHasNoHostAndEncodesSegments(): void
+    {
+        $storage = new FileStorage($this->filesystem, 900, 'ticket-up-bucket');
+
+        self::assertSame('/ticket-up-bucket/events/42/a.jpg', $storage->publicPath('events/42/a.jpg'));
+        self::assertSame('/ticket-up-bucket/events/42/a%20b.jpg', $storage->publicPath('/events/42/a b.jpg'));
+    }
+
     public function testDeleteIsIdempotent(): void
     {
         $this->storage->write('a/b.txt', 'x');

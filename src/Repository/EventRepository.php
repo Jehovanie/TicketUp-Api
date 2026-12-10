@@ -52,7 +52,7 @@ class EventRepository extends ServiceEntityRepository
      */
     public function findByCategory(int $categoryId): array
     {
-        return $this->createQueryBuilder('e')
+        $events = $this->createQueryBuilder('e')
             ->andWhere('e.category = :categoryId')
             ->andWhere('e.status = :status')
             ->setParameter('categoryId', $categoryId)
@@ -60,6 +60,10 @@ class EventRepository extends ServiceEntityRepository
             ->orderBy('e.startedAt', 'DESC')
             ->getQuery()
             ->getResult();
+
+        $this->preloadImages($events);
+
+        return $events;
     }
 
     /**
@@ -96,7 +100,10 @@ class EventRepository extends ServiceEntityRepository
 
         $qb->orderBy('e.startedAt', 'DESC');
 
-        return $qb->getQuery()->getResult();
+        $events = $qb->getQuery()->getResult();
+        $this->preloadImages($events);
+
+        return $events;
     }
 
     /**
@@ -126,11 +133,40 @@ class EventRepository extends ServiceEntityRepository
 
         [$field, $direction] = EventFilters::SORTS[$filters->sort];
 
-        return $qb
+        $events = $qb
             ->orderBy('e.' . $field, $direction)
             ->addOrderBy('e.id', 'DESC') // départage les ex æquo : pagination stable
             ->setMaxResults($limit)
             ->setFirstResult(max(0, $offset))
+            ->getQuery()
+            ->getResult();
+
+        $this->preloadImages($events);
+
+        return $events;
+    }
+
+    /**
+     * Charge en une requête les images des événements donnés (l'image
+     * principale est sérialisée dans les listes) : sans cela, une requête par
+     * événement. Pas de jointure dans la requête paginée, qui fausserait
+     * `setMaxResults`. Toutes les images sont chargées (3 au plus par
+     * événement) : une jointure filtrée sur `position = 0` laisserait des
+     * collections marquées complètes alors qu'elles ne le sont pas.
+     *
+     * @param list<Event> $events
+     */
+    public function preloadImages(array $events): void
+    {
+        if ([] === $events) {
+            return;
+        }
+
+        $this->createQueryBuilder('e')
+            ->select('e', 'i')
+            ->leftJoin('e.images', 'i')
+            ->where('e IN (:events)')
+            ->setParameter('events', $events)
             ->getQuery()
             ->getResult();
     }

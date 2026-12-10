@@ -11,17 +11,34 @@ use Symfony\Component\Uid\Uuid;
 /**
  * Accès au bucket des fichiers utilisateurs (MinIO / S3).
  *
- * Le bucket est privé : on stocke en base la **clé** de l'objet
- * (ex. `events/42/0193…-affiche.jpg`), jamais une URL. Pour afficher un
- * fichier, le client reçoit une URL présignée à durée limitée
- * ({@see self::temporaryUrl()}).
+ * On stocke en base la **clé** de l'objet (ex. `events/42/0193…-affiche.jpg`),
+ * jamais une URL. Images d'événement (préfixe `events/`, public en lecture) :
+ * le client reçoit un chemin sans hôte ({@see self::publicPath()}). Fichiers
+ * privés : URL présignée à durée limitée ({@see self::temporaryUrl()}).
  */
 final class FileStorage
 {
     public function __construct(
         private readonly FilesystemOperator $userFilesStorage,
         private readonly int $presignedUrlTtl = 900,
+        private readonly string $bucket = '',
     ) {}
+
+    /**
+     * Chemin public d'un objet, **sans hôte** : `/<bucket>/<clé>`, ex.
+     * `/ticket-up-bucket/events/42/0193…-affiche.jpg`.
+     *
+     * Chaque client le concatène à sa propre adresse de MinIO (variable
+     * d'environnement côté client : `localhost` pour l'admin, IP du réseau pour
+     * le mobile…). Lisible sans authentification pour le seul préfixe
+     * `events/` (policy anonyme posée par ../outils/docker-compose.yml).
+     */
+    public function publicPath(string $key): string
+    {
+        $segments = array_map('rawurlencode', explode('/', trim($key, '/')));
+
+        return '/' . rawurlencode($this->bucket) . '/' . implode('/', $segments);
+    }
 
     /**
      * Envoie un fichier uploadé et retourne sa clé dans le bucket.

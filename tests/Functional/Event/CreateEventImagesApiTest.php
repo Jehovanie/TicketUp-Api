@@ -3,6 +3,8 @@
 namespace App\Tests\Functional\Event;
 
 use App\Entity\Category;
+use App\Entity\Event;
+use App\Entity\EventImage;
 use App\Entity\Location;
 use App\Entity\Organizer;
 use App\Entity\User;
@@ -114,7 +116,7 @@ final class CreateEventImagesApiTest extends ApiTestCase
         $body = $this->assertEnvelope($response, 201);
         self::assertSame('Festival', $body['data']['title']);
         self::assertSame([], $body['data']['images']);
-        self::assertSame('[]', $this->fetchValue('SELECT images::text FROM event'));
+        self::assertSame(0, $this->fetchInt('SELECT COUNT(*) FROM event_image'));
     }
 
     public function testMultipartWithoutImagesIsAccepted(): void
@@ -135,25 +137,32 @@ final class CreateEventImagesApiTest extends ApiTestCase
 
         self::assertCount(3, $images);
         foreach (['a', 'b', 'c'] as $i => $name) {
+            self::assertSame($i, $images[$i]['position']);
+            self::assertSame("$name.png", $images[$i]['originalName']);
+            self::assertSame('image/png', $images[$i]['mimeType']);
+            self::assertGreaterThan(0, $images[$i]['size']);
             self::assertMatchesRegularExpression("#^events/$id/[0-9a-f-]{36}-$name\\.png$#", $images[$i]['key'], 'ordre d’envoi conservé');
-            self::assertStringStartsWith('https://storage.test/' . $images[$i]['key'], $images[$i]['url']);
+            // Chemin sans hôte : le client le concatène à son adresse de MinIO.
+            self::assertSame('/' . $_ENV['S3_BUCKET'] . '/' . $images[$i]['key'], $images[$i]['path']);
+            self::assertArrayNotHasKey('url', $images[$i]);
             self::assertTrue($this->storage()->exists($images[$i]['key']));
         }
 
+        // Une ligne par image dans event_image, reliée à l'événement.
         self::assertSame(
             array_column($images, 'key'),
-            json_decode((string) $this->fetchValue('SELECT images FROM event WHERE id = ?', [$id]), true)
+            $this->db()->fetchFirstColumn('SELECT storage_key FROM event_image WHERE event_id = ? ORDER BY position', [$id])
         );
     }
 
-    public function testImagesAreExposedOnEventDetails(): void
+    public function testEventDetailsReturnAllImages(): void
     {
-        $created = $this->assertEnvelope($this->create([$this->png()], $this->member), 201);
+        $created = $this->assertEnvelope($this->create([$this->png('a.png'), $this->png('b.png'), $this->png('c.png')], $this->member), 201);
 
         $details = $this->assertEnvelope($this->request('GET', '/api/events/' . $created['data']['id']), 200);
 
-        self::assertCount(1, $details['data']['images']);
-        self::assertSame($created['data']['images'][0]['key'], $details['data']['images'][0]['key']);
+        self::assertSame(array_column($created['data']['images'], 'key'), array_column($details['data']['images'], 'key'));
+        self::assertSame([0, 1, 2], array_column($details['data']['images'], 'position'));
     }
 
     // ----------------------------------------------------------------- Refus
@@ -210,6 +219,58 @@ final class CreateEventImagesApiTest extends ApiTestCase
         self::assertSame([], $this->storage()->listKeys('events'));
     }
 
+    /**
+     * Événement publié avec 3 images, créé directement (les listes publiques,
+     * la recherche et la catégorie ne montrent que les événements publiés).
+     */
+    private function publishedEventWithThreeImages(): Event
+    {
+        $event = $this->data->event($this->organizer);
+        $event->setCategory($this->category);
+        foreach (['a', 'b', 'c'] as $name) {
+            $event->addImage(new EventImage("events/x/$name.png", "$name.png", 'image/png', 10));
+        }
+
+        return $this->data->save($event);
+    }
+
+    /** @param list<array> $items */
+    private static function assertOnlyMainImage(array $items, string $where): void
+    {
+        self::assertNotEmpty($items, $where);
+        foreach ($items as $item) {
+            self::assertCount(1, $item['images'], "$where : au plus une image");
+            self::assertSame(0, $item['images'][0]['position'], "$where : l'image principale");
+            self::assertSame('events/x/a.png', $item['images'][0]['key'], $where);
+        }
+    }
+
+    public function testListsReturnOnlyTheMainImage(): void
+    {
+        $this->publishedEventWithThreeImages();
+
+        $public = $this->assertEnvelope($this->request('GET', '/api/events'), 200);
+        self::assertOnlyMainImage($public['data']['items'], '/api/events');
+
+        $mine = $this->assertEnvelope($this->request('GET', '/api/events/me', null, $this->member), 200);
+        self::assertOnlyMainImage($mine['data']['items'], '/api/events/me');
+
+        $search = $this->assertEnvelope($this->request('GET', '/api/events/search?title=' . urlencode('Événement')), 200);
+        self::assertOnlyMainImage($search['data']['items'], '/api/events/search');
+
+        $byCategory = $this->json($this->request('GET', '/api/events/category/' . $this->category->getId()));
+        self::assertOnlyMainImage($byCategory, '/api/events/category/{id}');
+    }
+
+    public function testListsReturnNoImageForAnEventWithoutImages(): void
+    {
+        $this->data->event($this->organizer);
+
+        $list = $this->assertEnvelope($this->request('GET', '/api/events'), 200);
+
+        self::assertSame([], $list['data']['items'][0]['images']);
+    }
+
     // -------------------------------------------------------- Tout ou rien
 
     public function testStorageFailureRollsBackAndCleansUploadedImages(): void
@@ -232,6 +293,7 @@ final class CreateEventImagesApiTest extends ApiTestCase
 
         $this->assertEnvelope($response, 503);
         self::assertSame(0, $this->eventCount());
+        self::assertSame(0, $this->fetchInt('SELECT COUNT(*) FROM event_image'));
         self::assertSame([], $storage->listKeys('events'));
     }
 }

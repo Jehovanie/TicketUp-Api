@@ -133,8 +133,14 @@ séparément depuis `../outils` (`docker compose up -d`, voir son README).
 2. Vérifier : `php bin/console app:storage:check`
 
 Dans le code, injecter `App\Service\Storage\FileStorage` : `upload()` retourne la **clé** de
-l'objet, à stocker en base ; `temporaryUrl()` génère une URL présignée à donner au client
-(le bucket est privé). En environnement `test`, le stockage est en mémoire.
+l'objet, à stocker en base ; `publicPath()` donne le chemin public **sans hôte**
+(`/<bucket>/<clé>`) renvoyé aux clients. En environnement `test`, le stockage est en mémoire.
+
+Le bucket est privé, **sauf le préfixe `events/`**, lisible sans authentification (`GetObject`
+seul, pas de listage — policy posée par `../outils/docker-compose.yml`). L'API ne connaît donc
+pas l'adresse publique de MinIO : chaque client concatène sa propre adresse (variable
+d'environnement) au `path` reçu — `http://localhost:9000` pour l'admin, l'IP du réseau local
+pour l'app mobile.
 
 ### Images d'événement
 
@@ -156,9 +162,26 @@ files.slice(0, 3).forEach((f) => form.append('images[]', f));
 http.post('/api/events', form); // ne PAS fixer Content-Type : le navigateur ajoute le boundary
 ```
 
-Réponse `201` dans l'enveloppe habituelle ; chaque événement (création, détail, listes) expose
-`images: [{ key, url }]`. `url` expire (`S3_PRESIGNED_URL_TTL`, 15 min par défaut) : ne pas la
-stocker côté client, relire l'événement. Règles complètes :
+Réponse `201` dans l'enveloppe habituelle. Chaque événement expose `images` (table
+`event_image`), triées par position (`0` = image principale) :
+
+- **détail** (`GET /api/events/{id}`, réponses de `POST` / `PATCH`) : **toutes** les images ;
+- **listes** (`/api/events`, `/api/events/me`, `/api/events/search`, `/api/events/category/{id}`,
+  `/api/organizers/{id}/events`) : **au plus une**, l'image principale — même clé `images`,
+  tableau de 0 ou 1 élément, pour garder un seul type côté front.
+
+
+```json
+"images": [
+  { "id": 7, "position": 0, "key": "events/42/0193…-affiche.jpg",
+    "path": "/ticket-up-bucket/events/42/0193…-affiche.jpg",
+    "originalName": "affiche.jpg", "mimeType": "image/jpeg", "size": 48213 }
+]
+```
+
+`path` n'a pas d'hôte : le client affiche `<adresse de MinIO>` + `path`, ex.
+`http://localhost:9000/ticket-up-bucket/events/42/…-affiche.jpg`. Pas de signature ni
+d'expiration : l'URL peut être mise en cache. Règles complètes :
 [BR-EVT-09](docs/database/business-rules.md#br-evt-09).
 
 > ⚠️ **Limites PHP** : par défaut `upload_max_filesize = 2M` et `post_max_size = 8M`, soit moins

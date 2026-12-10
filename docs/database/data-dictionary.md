@@ -27,7 +27,6 @@ Remarques valables pour **toutes** les tables :
 | `description` | `TEXT` | non | — | — | — | Description longue |
 | `started_at` | `TIMESTAMP(0)` | non | — | — | — | Date/heure de début |
 | `end_at` | `TIMESTAMP(0)` | non | — | — | — | Date/heure de fin |
-| `images` | `JSON` | non | `'[]'` | 3 éléments (applicatif) | — | Liste des **clés** S3 des images (`events/{id}/…`), dans l'ordre d'envoi ; 3 au plus (`Event::MAX_IMAGES`, non contraint en base). Remplace `image_url` (`Version20261127122032`). Voir [BR-EVT-09](business-rules.md#br-evt-09). |
 | `created_at` | `TIMESTAMP(0)` | non | — | — | — | Date de création (posée dans le constructeur) |
 | `updated_at` | `TIMESTAMP(0)` | non | — | — | — | Date de modification (posée dans le constructeur uniquement, non rafraîchie) |
 | `status` | `BOOLEAN` | non | — | — | — | Publication : `true` = publié, `false` = brouillon. Initialisé à `false` dans le constructeur. |
@@ -39,7 +38,42 @@ Remarques valables pour **toutes** les tables :
   - Côté ORM : `cascade: ['persist']` sur `category` et `location` (création à la volée par `EventInputDenormalizer`) ; **pas** sur `organizer`, qui doit préexister.
 - **Index** : `IDX_3BAE0AA712469DE2 (category_id)`, `IDX_3BAE0AA7876C4DDA (organizer_id)`, `IDX_3BAE0AA764D218E (location_id)` — générés automatiquement par Doctrine sur chaque FK (jointures et contrôle d'intégrité). **Aucun index** sur `status`, `started_at`, `created_at` ou `title`, pourtant utilisés en filtre/tri (voir [`open-questions.md`](open-questions.md#q-10)).
 - **Statuts** : `status` booléen (`true` publié / `false` brouillon) ; les repositories publics filtrent `status = true` (`findByCategory()`, `searchEvents()`), la liste générale et « mes événements » ne filtrent pas.
-- **Particularités** : timestamps posés dans le constructeur (pas de lifecycle callback) ; collection `ticket_type` en `cascade: ['persist', 'remove']` + `orphanRemoval: true`.
+- **Particularités** : timestamps posés dans le constructeur (pas de lifecycle callback) ; collection `ticket_type` en `cascade: ['persist', 'remove']` + `orphanRemoval: true`. Les images sont dans la table [`event_image`](#event_image).
+
+---
+
+## `event_image`
+
+- **Entité** : `App\Entity\EventImage` — `src/Entity/EventImage.php`
+- **Repository** : `src/Repository/EventImageRepository.php`
+- **Migration** : `Version20261210120428` (remplace la colonne JSON `event.images`, elle-même issue de `event.image_url`)
+- **Rôle métier** : image d'un événement, stockée dans le bucket S3 (MinIO). **0 à 3** par événement. Voir [BR-EVT-09](business-rules.md#br-evt-09).
+
+| Colonne | Type SQL | Null | Défaut | Longueur | Contraintes | Description métier |
+|---|---|---|---|---|---|---|
+| `id` | `INT` (SERIAL) | non | séquence | — | PK | Identifiant (exposé en `images[].id`) |
+| `event_id` | `INT` | non | — | — | FK → `event.id` **ON DELETE CASCADE** ; UK (avec `position`) | Événement illustré |
+| `storage_key` | `VARCHAR` | non | — | 255 | UK `uniq_event_image_key` | **Clé** de l'objet dans le bucket (`events/{event_id}/<uuid v7>-<nom>.<ext>`), jamais une URL : l'API en dérive `path` (`/<bucket>/<clé>`, sans hôte), que le client concatène à son adresse de MinIO |
+| `position` | `SMALLINT` | non | — | — | `CHECK chk_event_image_position` : `0..2` ; UK (avec `event_id`) | Ordre d'affichage, `0` = image principale. Positions contiguës (renumérotées au retrait par `Event::removeImage()`) |
+| `original_name` | `VARCHAR` | non | — | 255 | — | Nom du fichier envoyé (affichage uniquement) |
+| `mime_type` | `VARCHAR` | non | — | 50 | — | Type détecté sur le **contenu** : `image/jpeg`, `image/png`, `image/webp` |
+| `size` | `INT` | non | — | — | — | Taille en octets (5 Mo max, contrôle applicatif) ; `0` pour les lignes reprises de l'ancienne colonne JSON |
+| `created_at` | `TIMESTAMP(0)` | non | — | — | — | Date d'ajout (constructeur) |
+
+- **Clés étrangères** : `FK_8426B57371F7E88B` (`event_id` → `event.id`) `ON DELETE CASCADE` : les lignes disparaissent avec l'événement. ⚠️ Les **objets du bucket**, eux, restent : à supprimer par le code qui supprime l'événement (aucun endpoint de suppression d'événement aujourd'hui).
+- **Index et unicité** :
+
+  | Nom | Colonnes | Type | Justification |
+  |---|---|---|---|
+  | `uniq_event_image_position` | `(event_id, position)` | UNIQUE, **contrainte `DEFERRABLE INITIALLY DEFERRED`** | Avec le `CHECK` 0..2 : **au plus 3 images par événement, garanti par la base**. Différée au `COMMIT` car la renumérotation après un retrait passe par des `UPDATE` exécutés par Doctrine avant le `DELETE`. Sert aussi de recherche par événement (préfixe `event_id`). |
+  | `uniq_event_image_key` | `(storage_key)` | UNIQUE | Un objet du bucket n'appartient qu'à une image. |
+  | `IDX_8426B57371F7E88B` | `(event_id)` | INDEX | Index FK auto-généré ; redondant avec le préfixe de l'unique (même cas que Q-31). |
+
+- **Particularités** :
+  - `Event::$images` : `OneToMany`, `cascade: ['persist']`, `orphanRemoval: true`, `OrderBy position` ; `Event::addImage()` refuse une 4ᵉ image (`LengthException`) et attribue la position ;
+  - les listes d'événements préchargent les images en **une** requête (`EventRepository::preloadImages()`) ;
+  - le `CHECK` et le caractère différé ne sont connus que de la migration : la base de test doit être construite par les migrations ;
+  - couvert par `tests/Integration/Catalog/EventImageSchemaTest.php`.
 
 ---
 

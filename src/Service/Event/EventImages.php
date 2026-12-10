@@ -3,6 +3,7 @@
 namespace App\Service\Event;
 
 use App\Entity\Event;
+use App\Entity\EventImage;
 use App\Exception\EventException;
 use App\Service\Storage\FileStorage;
 use Psr\Log\LoggerInterface;
@@ -79,22 +80,30 @@ final class EventImages
     }
 
     /**
-     * Envoie les images (déjà validées) et retourne leurs clés, dans l'ordre reçu.
+     * Envoie les images (déjà validées) dans le bucket et retourne les
+     * {@see EventImage} correspondantes, dans l'ordre reçu, **non rattachées**
+     * à l'événement (à faire via Event::addImage()).
      * En cas d'échec, les images déjà envoyées sont supprimées : tout ou rien.
      *
      * @param list<UploadedFile> $files
      *
-     * @return list<string>
+     * @return list<EventImage>
      *
      * @throws EventException stockage injoignable (503)
      */
     public function store(Event $event, array $files): array
     {
         $keys = [];
+        $images = [];
 
         try {
             foreach ($files as $file) {
-                $keys[] = $this->storage->upload($file, sprintf('events/%d', $event->getId()));
+                // Lus avant l'envoi : le fichier temporaire peut disparaître ensuite.
+                $mimeType = FileStorage::detectMimeType($file->getPathname());
+                $size = (int) $file->getSize();
+
+                $keys[] = $key = $this->storage->upload($file, sprintf('events/%d', $event->getId()));
+                $images[] = new EventImage($key, $file->getClientOriginalName(), $mimeType, $size);
             }
         } catch (\Throwable $e) {
             $this->logger->error('Échec de l’envoi d’une image d’événement vers le stockage S3.', [
@@ -106,7 +115,7 @@ final class EventImages
             throw EventException::stockageIndisponible();
         }
 
-        return $keys;
+        return $images;
     }
 
     /**

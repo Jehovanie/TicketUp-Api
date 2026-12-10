@@ -51,7 +51,7 @@ Classement : **🔴 élevé** (intégrité / perte de données / sécurité), **
 
 | ID | Gravité | Constat | Source |
 |---|---|---|---|
-| Q-27 | ✅ | **Corrigé le 2026-11-27** : `event.image_url` (type `array` déprécié, jamais alimenté) remplacée par `event.images` (`JSON`, clés S3) — `Version20261127122032`, voir BR-EVT-09. | `src/Entity/Event.php` |
+| Q-27 | ✅ | **Corrigé le 2026-11-27** : `event.image_url` (type `array` déprécié, jamais alimenté) remplacée par `event.images` (`JSON`, `Version20261127122032`), puis par la table `event_image` reliée par clé étrangère (`Version20261210120428`), voir BR-EVT-09. | `src/Entity/Event.php` |
 | Q-28 | 🟢 | `user.is_active` : nom de booléen pour une date, type mutable (seule date mutable du modèle avec `refresh_tokens.valid`), jamais utilisé. | `src/Entity/User.php` |
 | Q-29 | 🟢 | `updated_at` jamais rafraîchi sur `event`, `category`, `location`, `ticket_type` (pas de `PreUpdate`) ; `organizer` n'est rafraîchi que par `OrganizerUpdater` (`PATCH`), à la main. | entités concernées |
 | Q-30 | 🟢 | Monnaie implicite (ariary) : aucune colonne de devise sur `ticket_type` (les commandes, elles, portent `currency = MGA`). | `src/Entity/TicketType.php` |

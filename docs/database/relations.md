@@ -32,6 +32,8 @@ Chaque relation physique (une FK) est décrite des deux côtés : le côté **pr
 | R12′ | `OrderItem::$tickets` | `Ticket` | OneToMany | inverse | `mappedBy: orderItem` | — | `persist` | non | — | LAZY |
 | R13 | `OrganizerPaymentMethod::$organizer` | `Organizer` | ManyToOne | **propriétaire** | `organizer_payment_method.organizer_id` | non | aucune | — | **`CASCADE`** | LAZY |
 | R13′ | `Organizer::$paymentMethods` | `OrganizerPaymentMethod` | OneToMany | inverse | `mappedBy: organizer` | — | `persist` | **oui** | — | LAZY |
+| R14 | `EventImage::$event` | `Event` | ManyToOne | **propriétaire** | `event_image.event_id` | non | aucune | — | **`CASCADE`** | LAZY |
+| R14′ | `Event::$images` | `EventImage` | OneToMany (`OrderBy position`) | inverse | `mappedBy: event` | — | `persist` | **oui** | — | LAZY (préchargées dans les listes) |
 
 **12 relations physiques** (12 FK) : les 6 du socle, bidirectionnelles, et les 5 de la commande de billets (R8–R12) et 1 pour les comptes mobile money (R13), dont 3 unidirectionnelles pour ne rien ajouter à `User`, `Event` et `TicketType`. Plus **1 relation logique** sans FK. Les listes de commandes chargent lignes et billets en une seconde requête (`TicketOrderRepository::loadDetails()`).
 
@@ -41,7 +43,7 @@ Le comportement diffère selon que la suppression passe **par l'ORM** (`$em->rem
 
 | Suppression de… | Via l'ORM | Via SQL direct |
 |---|---|---|
-| un `event` | ses `ticket_type` sont supprimés (cascade `remove`) — **échec** s'il a des commandes (`RESTRICT` sur `ticket_order.event_id` et `order_item.ticket_type_id`) | **échec** : `ticket_type.event_id` bloque (`NO ACTION`), puis `ticket_order.event_id` (`RESTRICT`) |
+| un `event` | ses `ticket_type` sont supprimés (cascade `remove`) et ses `event_image` (`ON DELETE CASCADE` ; objets du bucket **non** supprimés) — **échec** s'il a des commandes (`RESTRICT` sur `ticket_order.event_id` et `order_item.ticket_type_id`) | **échec** : `ticket_type.event_id` bloque (`NO ACTION`), puis `ticket_order.event_id` (`RESTRICT`) |
 | un `ticket_type` | supprimé seul ; **échec** s'il a été commandé (`RESTRICT`) | idem |
 | une `category` | **échec** si des événements la référencent (pas de cascade ni de `SET NULL`, alors que la FK est nullable) | **échec** si des événements la référencent |
 | un `location` | **échec** s'il accueille des événements (`409` dans l'API) ; supprimé seul sinon | **échec** si des événements le référencent |

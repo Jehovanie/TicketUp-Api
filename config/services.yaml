@@ -39,6 +39,7 @@ services:
     App\Service\Storage\FileStorage:
         arguments:
             $presignedUrlTtl: '%env(int:S3_PRESIGNED_URL_TTL)%'
+            $bucket: '%env(S3_BUCKET)%'
 
     # add more service definitions when explicit configuration is needed
     # please note that last definitions always *replace* previous ones

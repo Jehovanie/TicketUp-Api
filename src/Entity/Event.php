@@ -175,7 +175,8 @@ use Symfony\Component\Serializer\Annotation\Groups;
                     . "Tout ou rien : une image refusée (`400`) ou un stockage indisponible (`503`) "
                     . "n'enregistre aucun événement.\n\n"
                     . "Réponse `201` : enveloppe `{ message, status, data }` ; `data.images` liste "
-                    . "`{ key, url }`, où `url` est une URL présignée à durée limitée.",
+                    . "`{ id, position, key, path, originalName, mimeType, size }`, où `path` est un chemin "
+                    . "sans hôte (`/<bucket>/events/…`) à concaténer à l'adresse de MinIO côté client.",
                 requestBody: new \ApiPlatform\OpenApi\Model\RequestBody(
                     content: new \ArrayObject([
                         'multipart/form-data' => [
@@ -268,14 +269,15 @@ class Event
     private ?\DateTimeImmutable $endAt = null;
 
     /**
-     * Clés des images dans le bucket S3 (ex. `events/42/<uuid>-affiche.jpg`),
-     * jamais des URLs : le bucket est privé, les URLs présignées sont générées
-     * à la sérialisation ({@see \App\Serializer\Normalizer\EventImagesNormalizer}).
+     * Images de l'événement (table `event_image`), dans l'ordre d'affichage.
+     * Sans groupe de sérialisation : exposées par
+     * {@see \App\Serializer\Normalizer\EventImagesNormalizer} avec leur chemin public (`path`).
      *
-     * @var list<string>
+     * @var Collection<int, EventImage>
      */
-    #[ORM\Column(type: Types::JSON, options: ['default' => '[]'])]
-    private array $images = [];
+    #[ORM\OneToMany(targetEntity: EventImage::class, mappedBy: 'event', cascade: ['persist'], orphanRemoval: true)]
+    #[ORM\OrderBy(['position' => 'ASC'])]
+    private Collection $images;
 
     #[ORM\Column]
     private ?\DateTimeImmutable $createdAt = null;
@@ -316,6 +318,7 @@ class Event
             $this->setStatus(false);
         }
         $this->ticket_type = new ArrayCollection();
+        $this->images = new ArrayCollection();
     }
 
     public function getId(): ?int
@@ -371,20 +374,56 @@ class Event
         return $this;
     }
 
-    /** @return list<string> */
-    public function getImages(): array
+    /** @return Collection<int, EventImage> */
+    public function getImages(): Collection
     {
         return $this->images;
     }
 
-    /** @param list<string> $images */
-    public function setImages(array $images): static
+    /**
+     * Ajoute une image en dernière position.
+     *
+     * @throws \LengthException au-delà de MAX_IMAGES (le contrôleur refuse avant, en 400)
+     */
+    public function addImage(EventImage $image): static
     {
-        if (count($images) > self::MAX_IMAGES) {
+        if ($this->images->contains($image)) {
+            return $this;
+        }
+
+        if ($this->images->count() >= self::MAX_IMAGES) {
             throw new \LengthException(sprintf('Un événement compte au plus %d images.', self::MAX_IMAGES));
         }
 
-        $this->images = array_values($images);
+        $image->setPosition($this->images->count());
+        $image->setEvent($this);
+        $this->images->add($image);
+
+        return $this;
+    }
+
+    /**
+     * Retire une image (la ligne est supprimée : orphanRemoval) et renumérote
+     * les suivantes pour garder des positions 0..n-1. L'unicité
+     * (event_id, position) est vérifiée au COMMIT (contrainte DEFERRABLE) :
+     * Doctrine exécute ces UPDATE avant le DELETE.
+     *
+     * La suppression de l'objet dans le bucket reste à la charge de l'appelant.
+     */
+    public function removeImage(EventImage $image): static
+    {
+        if (!$this->images->removeElement($image)) {
+            return $this;
+        }
+
+        if ($image->getEvent() === $this) {
+            $image->setEvent(null);
+        }
+
+        $position = 0;
+        foreach ($this->images as $remaining) {
+            $remaining->setPosition($position++);
+        }
 
         return $this;
     }
