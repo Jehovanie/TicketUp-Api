@@ -3,12 +3,23 @@
 namespace App\Controller\Api\Event;
 
 use App\Entity\Event;
+use App\Enum\ImageVariant;
+use App\Exception\EventException;
 use App\Repository\EventRepository;
+use App\Serializer\Normalizer\EventImagesNormalizer;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Attribute\AsController;
 use Symfony\Component\Serializer\SerializerInterface;
 
+/**
+ * `GET /api/events/{id}` — détail d'un événement, toutes ses images.
+ *
+ * `?imageVariant=thumbnail|medium|large` (facultatif, défaut `medium`) choisit
+ * la version des images renvoyée : `large` pour un affichage plein écran,
+ * `medium` pour une affiche « à la une »…
+ */
 #[AsController]
 class GetEventByIdController extends AbstractController
 {
@@ -17,8 +28,14 @@ class GetEventByIdController extends AbstractController
         private SerializerInterface $serializer
     ) {}
 
-    public function __invoke(int $id): JsonResponse
+    public function __invoke(int $id, Request $request): JsonResponse
     {
+        $variant = null;
+        if ($request->query->has('imageVariant')) {
+            $variant = ImageVariant::tryFrom((string) $request->query->get('imageVariant'))
+                ?? throw EventException::valeurInvalide('imageVariant', array_column(ImageVariant::cases(), 'value'));
+        }
+
         // Récupérer l'événement par son ID
         $event = $this->eventRepository->find($id);
 
@@ -36,7 +53,7 @@ class GetEventByIdController extends AbstractController
             $this->serializer->serialize(
                 $event,
                 'json',
-                ['groups' => ['events:lists', 'events:details']]
+                ['groups' => ['events:lists', 'events:details'], EventImagesNormalizer::VARIANT => $variant]
             ),
             true
         );

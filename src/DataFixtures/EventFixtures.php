@@ -2,16 +2,23 @@
 
 namespace App\DataFixtures;
 
+use App\DataFixtures\Support\PosterImageFactory;
 use App\Entity\Category;
 use App\Entity\Event;
+use App\Entity\EventImage;
 use App\Entity\Location;
 use App\Entity\Organizer;
 use App\Entity\TicketType;
+use App\Service\Event\EventImages;
+use App\Service\Storage\FileStorage;
 use Doctrine\Bundle\FixturesBundle\Fixture;
 use Doctrine\Common\DataFixtures\DependentFixtureInterface;
 use Doctrine\Persistence\ObjectManager;
 use Faker\Factory;
 use Faker\Generator;
+use Psr\Log\LoggerInterface;
+use Symfony\Component\HttpFoundation\File\UploadedFile;
+use Symfony\Component\String\Slugger\AsciiSlugger;
 
 /**
  * Événements et leur billetterie.
@@ -25,8 +32,14 @@ use Faker\Generator;
  * 3. les titres et descriptions étaient du lorem ipsum, impossible à relire.
  *
  * Le jeu couvre aussi les cas limites que l'interface doit savoir afficher :
- * événements passés, en cours et à venir, billetterie vide, tarifs gratuits, et
- * quelques jauges volontairement dépassées.
+ * événements passés, en cours et à venir, billetterie vide, tarifs gratuits,
+ * quelques jauges volontairement dépassées, et des événements **sans image**.
+ *
+ * Images : de 1 à 3 par événement (sauf un sur sept, sans image), dessinées
+ * localement ({@see PosterImageFactory}) puis envoyées par le vrai chemin
+ * d'upload ({@see EventImages::store()}) : original privé + versions
+ * thumbnail / medium / large dans MinIO. Stockage injoignable : les
+ * événements sont créés sans image, avec un avertissement dans les logs.
  */
 class EventFixtures extends Fixture implements DependentFixtureInterface
 {
@@ -76,12 +89,23 @@ class EventFixtures extends Fixture implements DependentFixtureInterface
         'Accès PMR' => [0, 0],
     ];
 
+    public function __construct(
+        private readonly EventImages $eventImages,
+        private readonly FileStorage $storage,
+        private readonly PosterImageFactory $posters,
+        private readonly LoggerInterface $logger,
+    ) {}
+
     public function load(ObjectManager $manager): void
     {
         $faker = Factory::create('fr_FR');
         // Graine fixe : deux chargements produisent le même jeu, ce qui rend les
         // captures d'écran et les tests manuels comparables d'une fois sur l'autre.
         $faker->seed(2026);
+
+        $this->removeOrphanImages($manager);
+        /** @var list<array{0: Event, 1: int}> $withImages événement => nombre d'images */
+        $withImages = [];
 
         for ($index = 0; $index < self::NOMBRE_EVENEMENTS; $index++) {
             $category = $this->pickCategory($faker);
@@ -112,9 +136,90 @@ class EventFixtures extends Fixture implements DependentFixtureInterface
             if ($index % 12 !== 5) {
                 $this->createTicketTypes($manager, $faker, $event, $index);
             }
+
+            // Un événement sur sept sans image : les applications affichent alors
+            // la pochette générée à partir de la couleur de la catégorie.
+            if ($index % 7 !== 4) {
+                $withImages[] = [$event, $faker->numberBetween(1, Event::MAX_IMAGES)];
+            }
+        }
+
+        // L'identifiant de l'événement préfixe les clés S3 : insertion d'abord.
+        $manager->flush();
+
+        $this->attachImages($manager, $faker, $withImages);
+    }
+
+    /**
+     * Dessine et envoie les images (original + versions), comme un upload réel.
+     *
+     * @param list<array{0: Event, 1: int}> $withImages
+     */
+    private function attachImages(ObjectManager $manager, Generator $faker, array $withImages): void
+    {
+        $slugger = new AsciiSlugger();
+
+        foreach ($withImages as [$event, $count]) {
+            $color = (string) ($event->getCategory()?->getColor() ?? '#0061ff');
+            $slug = $slugger->slug((string) $event->getCategory()?->getName())->lower()->toString();
+
+            $files = [];
+            for ($n = 1; $n <= $count; ++$n) {
+                $poster = $this->posters->create($faker, $color, $slug ?: 'affiche', $n);
+                $files[] = new UploadedFile($poster['path'], $poster['name'], 'image/jpeg', null, true);
+            }
+
+            try {
+                foreach ($this->eventImages->store($event, $files) as $image) {
+                    $event->addImage($image);
+                }
+            } catch (\Throwable $e) {
+                $this->logger->warning('Fixtures : images d’événement non créées (stockage injoignable ?). Suite du chargement sans images.', ['exception' => $e]);
+
+                break; // inutile d'insister pour les suivants
+            } finally {
+                $this->removeTemporaryFiles($files);
+            }
         }
 
         $manager->flush();
+    }
+
+    /** @param list<UploadedFile> $files */
+    private function removeTemporaryFiles(array $files): void
+    {
+        foreach ($files as $file) {
+            @unlink($file->getPathname());
+        }
+    }
+
+    /**
+     * Supprime du bucket les images d'événement qu'aucune ligne `event_image`
+     * ne référence plus : celles des chargements précédents, devenues
+     * orphelines quand les fixtures ont vidé la base. Avec `--append`, les
+     * images existantes, toujours référencées, sont conservées.
+     */
+    private function removeOrphanImages(ObjectManager $manager): void
+    {
+        try {
+            $keys = $this->storage->listKeys('events');
+        } catch (\Throwable $e) {
+            $this->logger->warning('Fixtures : nettoyage du bucket impossible (stockage injoignable ?).', ['exception' => $e]);
+
+            return;
+        }
+
+        $referenced = [];
+        foreach ($manager->getRepository(EventImage::class)->findAll() as $image) {
+            foreach ($image->getAllStorageKeys() as $key) {
+                $referenced[$key] = true;
+            }
+        }
+
+        $this->eventImages->delete(array_values(array_filter(
+            $keys,
+            static fn (string $key) => !isset($referenced[$key]),
+        )));
     }
 
     /**

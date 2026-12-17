@@ -27,11 +27,12 @@ La commande de billets (lot 1) est en place depuis la migration `Version20261120
 
 ## Tables
 
-**12 tables mappées** + 1 table technique de Doctrine Migrations.
+**13 tables mappées** + 1 table technique de Doctrine Migrations.
 
 | Table | Entité | Domaine |
 |---|---|---|
 | `event` | `App\Entity\Event` | Catalogue |
+| `event_image` | `App\Entity\EventImage` | Catalogue |
 | `category` | `App\Entity\Category` | Catalogue |
 | `location` | `App\Entity\Location` | Catalogue |
 | `ticket_type` | `App\Entity\TicketType` | Billetterie |
@@ -45,11 +46,11 @@ La commande de billets (lot 1) est en place depuis la migration `Version20261120
 | `refresh_tokens` | `App\Entity\RefreshToken` (hérite de `Gesdinet\…\Entity\RefreshToken`) | Identité & authentification |
 | `doctrine_migration_versions` | — (technique) | Outillage |
 
-`doctrine:mapping:info` liste 13 entités : la 12ᵉ, `Gesdinet\JWTRefreshTokenBundle\Entity\RefreshToken`, est la *MappedSuperclass* du bundle dont hérite `App\Entity\RefreshToken` ; elle ne crée pas de table.
+`doctrine:mapping:info` liste 14 entités : la 14ᵉ, `Gesdinet\JWTRefreshTokenBundle\Entity\RefreshToken`, est la *MappedSuperclass* du bundle dont hérite `App\Entity\RefreshToken` ; elle ne crée pas de table.
 
 ## Domaines fonctionnels
 
-1. **Catalogue** — `event`, `category`, `location` : ce qui est publié et consulté publiquement.
+1. **Catalogue** — `event` (et ses images `event_image`), `category`, `location` : ce qui est publié et consulté publiquement.
 2. **Billetterie** — `ticket_type` : offres tarifaires rattachées à un événement.
 3. **Commandes** — `ticket_order`, `order_item`, `ticket` : ce qui a été commandé, au prix figé, et les billets émis.
 4. **Organisations** — `organizer`, `organizer_membership`, `organizer_payment_method` : qui produit les événements, qui a le droit de les gérer, et sur quel compte mobile money (MVola, Orange Money, Airtel Money) elle encaisse.

@@ -17,6 +17,7 @@ erDiagram
     LOCATION  ||--o{ EVENT                : "accueille"
     ORGANIZER ||--o{ EVENT                : "produit"
     EVENT     ||--o{ TICKET_TYPE          : "propose"
+    EVENT     ||--o{ EVENT_IMAGE          : "illustre (0 a 3, CASCADE)"
     USER      |o--o{ TICKET_ORDER         : "commande (SET NULL)"
     EVENT     ||--o{ TICKET_ORDER         : "est commande (RESTRICT)"
     TICKET_ORDER ||--|{ ORDER_ITEM        : "contient"
@@ -41,6 +42,18 @@ erDiagram
     LOCATION ||--o{ EVENT : "location_id"
     ORGANIZER ||--o{ EVENT : "organizer_id"
     EVENT ||--o{ TICKET_TYPE : "event_id"
+    EVENT ||--o{ EVENT_IMAGE : "event_id, ON DELETE CASCADE"
+
+    EVENT_IMAGE {
+        int id PK "SERIAL"
+        int event_id FK "NOT NULL, CASCADE"
+        varchar storage_key UK "255, cle S3"
+        smallint position "0 a 2, UK avec event_id (deferrable)"
+        varchar original_name "255"
+        varchar mime_type "50"
+        int size "octets"
+        timestamp created_at "NOT NULL"
+    }
 
     EVENT {
         int id PK "SERIAL"
@@ -51,7 +64,6 @@ erDiagram
         text description "NOT NULL"
         timestamp started_at "NOT NULL, sans fuseau"
         timestamp end_at "NOT NULL, sans fuseau"
-        text image_url "NOT NULL, tableau PHP serialise (DC2Type array)"
         timestamp created_at "NOT NULL"
         timestamp updated_at "NOT NULL"
         boolean status "NOT NULL, true = publie"

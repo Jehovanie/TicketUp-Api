@@ -129,6 +129,17 @@ use Symfony\Component\Serializer\Annotation\Groups;
             uriTemplate: '/events/{id}',
             controller: \App\Controller\Api\Event\GetEventByIdController::class,
             read: false,
+            openapi: new OpenApiOperation(
+                parameters: [
+                    new \ApiPlatform\OpenApi\Model\Parameter(
+                        name: 'imageVariant',
+                        in: 'query',
+                        description: 'Version des images renvoyée : `thumbnail` (150 × 150), `medium` (≤ 800 × 800, défaut) ou `large` (≤ 1600 × 1800).',
+                        required: false,
+                        schema: ['type' => 'string', 'enum' => ['thumbnail', 'medium', 'large'], 'default' => 'medium'],
+                    ),
+                ],
+            ),
             // Sans cette contrainte, `/events/{id}` attrape tout ce qui suit
             // `/events/` : les routes littérales (`/events/me`, `/events/search`)
             // ne s'en sortaient que par leur ordre de déclaration.
@@ -156,17 +167,98 @@ use Symfony\Component\Serializer\Annotation\Groups;
         ),
         new \ApiPlatform\Metadata\Post(
             uriTemplate: '/events',
+            controller: \App\Controller\Api\Event\CreateEventController::class,
+            read: false,
+            deserialize: false,
+            validate: false,
+            write: false,
+            inputFormats: ['json' => ['application/json'], 'multipart' => ['multipart/form-data']],
             denormalizationContext: ["groups" => ['events:create']],
             openapi: new \ApiPlatform\OpenApi\Model\Operation(
-                description: "L'organisation n'est **pas** créée ici : `organizer.id` est obligatoire "
+                summary: 'Créer un événement (avec 0 à 3 images)',
+                description: "Requiert un jeton JWT et d'être **membre** de l'organisation visée (`403` sinon).\n\n"
+                    . "L'organisation n'est **pas** créée ici : `organizer.id` est obligatoire "
                     . "(`400` sinon). Créez-la d'abord via `POST /api/organizers`. Catégorie et lieu sont "
-                    . "liés par `id` ou créés à partir des champs fournis."
+                    . "liés par `id` ou créés à partir des champs fournis.\n\n"
+                    . "**Images** : envoyer en `multipart/form-data` un champ `data` (l'objet événement en JSON) "
+                    . "et de 0 à 3 fichiers `images[]` — JPEG, PNG ou WebP, 5 Mo maximum chacun. "
+                    . "Le JSON simple (`application/json`) reste accepté, sans image. "
+                    . "Tout ou rien : une image refusée (`400`) ou un stockage indisponible (`503`) "
+                    . "n'enregistre aucun événement.\n\n"
+                    . "Réponse `201` : enveloppe `{ message, status, data }` ; `data.images` liste "
+                    . "`{ id, position, variant, path, width, height, originalName }` en version `medium` "
+                    . "(≤ 800 × 800, WebP ; les listes renvoient la version `thumbnail` 150 × 150). "
+                    . "`path` est un chemin sans hôte (`/<bucket>/events/…`) à concaténer à l'adresse "
+                    . "de MinIO côté client. L'original envoyé n'est jamais renvoyé.",
+                requestBody: new \ApiPlatform\OpenApi\Model\RequestBody(
+                    content: new \ArrayObject([
+                        'multipart/form-data' => [
+                            'schema' => [
+                                'type' => 'object',
+                                'required' => ['data'],
+                                'properties' => [
+                                    'data' => [
+                                        'type' => 'string',
+                                        'description' => "L'événement en JSON (même format que le corps application/json).",
+                                        'example' => '{"title":"Concert","description":"…","startedAt":"2027-01-01T18:00:00+03:00","endAt":"2027-01-01T22:00:00+03:00","organizer":{"id":1},"category":{"id":1},"location":{"id":1},"ticket_type":[{"name":"Standard","prix":10000,"quantite_max":100}]}',
+                                    ],
+                                    'images[]' => [
+                                        'type' => 'array',
+                                        'maxItems' => self::MAX_IMAGES,
+                                        'items' => ['type' => 'string', 'format' => 'binary'],
+                                        'description' => '0 à 3 images (JPEG, PNG, WebP ; 5 Mo max chacune).',
+                                    ],
+                                ],
+                            ],
+                            'encoding' => ['images[]' => ['contentType' => 'image/jpeg, image/png, image/webp']],
+                        ],
+                        // Schéma écrit à la main : avec `deserialize: false`, API Platform
+                        // ne le génère pas. Champs lus par EventInputDenormalizer.
+                        'application/json' => [
+                            'schema' => [
+                                'type' => 'object',
+                                'required' => ['title', 'description', 'startedAt', 'endAt', 'organizer', 'location'],
+                                'properties' => [
+                                    'title' => ['type' => 'string', 'maxLength' => 150],
+                                    'description' => ['type' => 'string'],
+                                    'startedAt' => ['type' => 'string', 'format' => 'date-time'],
+                                    'endAt' => ['type' => 'string', 'format' => 'date-time'],
+                                    'organizer' => [
+                                        'type' => 'object', 'required' => ['id'],
+                                        'properties' => ['id' => ['type' => 'integer']],
+                                    ],
+                                    'category' => [
+                                        'type' => 'object',
+                                        'description' => 'Par `id`, ou créée à partir de `name` / `color`.',
+                                        'properties' => ['id' => ['type' => 'integer'], 'name' => ['type' => 'string'], 'color' => ['type' => 'string']],
+                                    ],
+                                    'location' => [
+                                        'type' => 'object',
+                                        'description' => 'Par `id`, ou créé à partir de `name` / `size`.',
+                                        'properties' => ['id' => ['type' => 'integer'], 'name' => ['type' => 'string'], 'size' => ['type' => 'integer']],
+                                    ],
+                                    'ticket_type' => [
+                                        'type' => 'array',
+                                        'items' => [
+                                            'type' => 'object',
+                                            'required' => ['name', 'prix', 'quantite_max'],
+                                            'properties' => ['name' => ['type' => 'string'], 'prix' => ['type' => 'integer'], 'quantite_max' => ['type' => 'integer']],
+                                        ],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ]),
+                ),
             ),
         ),
     ]
 )]
 class Event
 {
+    /** Nombre maximal d'images par événement (zéro est accepté). */
+    public const MAX_IMAGES = 3;
+
     #[ORM\Id]
     #[ORM\GeneratedValue]
     #[ORM\Column]
@@ -189,9 +281,16 @@ class Event
     #[Groups(['events:lists', 'events:create'])]
     private ?\DateTimeImmutable $endAt = null;
 
-    #[ORM\Column(type: Types::ARRAY)]
-
-    private array $imageUrl = [];
+    /**
+     * Images de l'événement (table `event_image`), dans l'ordre d'affichage.
+     * Sans groupe de sérialisation : exposées par
+     * {@see \App\Serializer\Normalizer\EventImagesNormalizer} avec leur chemin public (`path`).
+     *
+     * @var Collection<int, EventImage>
+     */
+    #[ORM\OneToMany(targetEntity: EventImage::class, mappedBy: 'event', cascade: ['persist'], orphanRemoval: true)]
+    #[ORM\OrderBy(['position' => 'ASC'])]
+    private Collection $images;
 
     #[ORM\Column]
     private ?\DateTimeImmutable $createdAt = null;
@@ -232,6 +331,7 @@ class Event
             $this->setStatus(false);
         }
         $this->ticket_type = new ArrayCollection();
+        $this->images = new ArrayCollection();
     }
 
     public function getId(): ?int
@@ -287,15 +387,56 @@ class Event
         return $this;
     }
 
-
-    public function getImageUrl(): array
+    /** @return Collection<int, EventImage> */
+    public function getImages(): Collection
     {
-        return $this->imageUrl;
+        return $this->images;
     }
 
-    public function setImageUrl(array $imageUrl): static
+    /**
+     * Ajoute une image en dernière position.
+     *
+     * @throws \LengthException au-delà de MAX_IMAGES (le contrôleur refuse avant, en 400)
+     */
+    public function addImage(EventImage $image): static
     {
-        $this->imageUrl = $imageUrl;
+        if ($this->images->contains($image)) {
+            return $this;
+        }
+
+        if ($this->images->count() >= self::MAX_IMAGES) {
+            throw new \LengthException(sprintf('Un événement compte au plus %d images.', self::MAX_IMAGES));
+        }
+
+        $image->setPosition($this->images->count());
+        $image->setEvent($this);
+        $this->images->add($image);
+
+        return $this;
+    }
+
+    /**
+     * Retire une image (la ligne est supprimée : orphanRemoval) et renumérote
+     * les suivantes pour garder des positions 0..n-1. L'unicité
+     * (event_id, position) est vérifiée au COMMIT (contrainte DEFERRABLE) :
+     * Doctrine exécute ces UPDATE avant le DELETE.
+     *
+     * La suppression de l'objet dans le bucket reste à la charge de l'appelant.
+     */
+    public function removeImage(EventImage $image): static
+    {
+        if (!$this->images->removeElement($image)) {
+            return $this;
+        }
+
+        if ($image->getEvent() === $this) {
+            $image->setEvent(null);
+        }
+
+        $position = 0;
+        foreach ($this->images as $remaining) {
+            $remaining->setPosition($position++);
+        }
 
         return $this;
     }

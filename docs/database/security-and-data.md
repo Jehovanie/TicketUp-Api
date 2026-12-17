@@ -75,8 +75,9 @@ Fournisseur d'utilisateurs : `entity` sur `App\Entity\User`, propriété `email`
 
 | Constat | Impact | Source |
 |---|---|---|
-| `POST /api/events` n'a ni `security` ni `access_control` : création anonyme possible d'événements **et** d'organisations, catégories et lieux imbriqués. | Pollution / intégrité des données | `src/Entity/Event.php` (opération `Post`), `security.yaml` |
+| ✅ **Corrigé le 2026-11-27** — `POST /api/events` exige désormais un jeton et d'être membre de l'organisation visée (`401` / `403`, voir Q-16). *Constat initial : ni `security` ni `access_control`.* | — | `CreateEventController` |
 | `GET /api/admin/events/{id}` n'a pas de contrôle d'accès visible. | Exposition des quotas de billets de n'importe quel événement, brouillons compris ; un `id` inexistant provoque une erreur (appel de méthode sur `null`) | `src/Entity/Event.php`, `AdminEventDetailsController` |
+| **Versions** des images d'événement **publiques en lecture** dans MinIO (`events/…/{thumbnail,medium,large}.webp`, `GetObject` anonyme, sans listage) — choix assumé : les événements sont publics. Les originaux envoyés restent privés (ils peuvent porter des métadonnées EXIF, dont la position GPS, que les versions ré-encodées n'ont pas). | Une image d'événement **en brouillon** est lisible par quiconque connaît son chemin. Risque faible : le chemin contient un UUID v7 (74 bits aléatoires), impossible à deviner, et n'est renvoyé que par l'API ; ne jamais nommer `thumbnail.webp` / `medium.webp` / `large.webp` un fichier qui ne doit pas être public | `../outils/docker-compose.yml` (policy `public-events.json`), `ImageVariant::keyFor()`, `FileStorage::publicPath()` |
 | `GET /api/events` expose les brouillons (`status = false`). | Fuite d'événements non publiés | `GetEventsController` |
 | `access_control` `^/api/user$` ne couvre pas `/api/user/me` ; la route est protégée par `#[IsGranted('ROLE_USER')]` à la place. | Aucun (protégé), mais la règle `access_control` est trompeuse | `security.yaml`, `MeController` |
 | Pas de vérification de compte actif (`is_active`). | Impossible de désactiver un compte sans le supprimer | `User.php` |
